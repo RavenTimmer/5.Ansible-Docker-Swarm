@@ -1,0 +1,188 @@
+---
+- name: Benchmark Docker Swarm whoami service
+  hosts: localhost
+  gather_facts: true
+  become: true
+  tasks:
+    - name: Update Debian
+      ansible.builtin.apt:
+        update_cache: true
+      when: ansible_os_family == 'Debian'
+
+    - name: Update RedHat
+      ansible.builtin.dnf:
+        update_cache: true
+      when: ansible_os_family == 'RedHat'
+
+    - name: Install wrk benchmarking tool
+      ansible.builtin.package:
+        name:
+          - wrk
+        state: present
+
+# 1 Replica
+- name: Deploy whoami service on Docker Swarm
+  hosts: master
+  tasks:
+    - name: Remove whoami service
+      ansible.legacy.command:
+        cmd: "docker service rm whoami"
+      become: true
+      register: rm_output
+      failed_when: false
+      changed_when: rm_output.rc == 0
+
+    - name: Create whoami service - 1
+      ansible.legacy.command:
+        cmd: "docker service create --name whoami --publish published=8080,target=80 --replicas 1 containous/whoami"
+      become: true
+      register: create_output
+      changed_when: create_output.rc == 0
+
+- name: Benchmark whoami service - 1
+  hosts: localhost
+  gather_facts: true
+  tasks:
+    - name: Run wrk benchmark against whoami service - 1
+      ansible.legacy.command:
+        cmd: "wrk -t4 -c5 -d30s http://{{ hostvars | first }}:8080"
+      register: wrk_output_1
+      changed_when: wrk_output_1.rc == 0
+
+    - name: Display wrk benchmark results - 1
+      ansible.builtin.debug:
+        msg: '{{ wrk_output_1.stdout_lines | select("search", "Req/Sec") }}'
+
+# 2 Replicas
+- name: Deploy whoami service - 2
+  hosts: master
+  tasks:
+    - name: Update whoami service to 2 replicas
+      ansible.legacy.command:
+        cmd: "docker service update --replicas 2 whoami"
+      become: true
+      register: update_output_2
+      changed_when: update_output_2.rc == 0
+
+- name: Benchmark whoami service - 2
+  hosts: localhost
+  gather_facts: true
+  tasks:
+    - name: Run wrk benchmark against whoami service - 2
+      ansible.legacy.command:
+        cmd: "wrk -t4 -c5 -d30s http://{{ hostvars | first }}:8080"
+      register: wrk_output_2
+      changed_when: wrk_output_2.rc == 0
+
+    - name: Display wrk benchmark results - 2
+      ansible.builtin.debug:
+        msg: '{{ wrk_output_2.stdout_lines | select("search", "Req/Sec") }}'
+
+# 4 Replicas
+- name: Deploy whoami service - 4
+  hosts: master
+  tasks:
+    - name: Update whoami service to 4 replicas
+      ansible.legacy.command:
+        cmd: "docker service update --replicas 4 whoami"
+      become: true
+      register: update_output_4
+      changed_when: update_output_4.rc == 0
+
+- name: Benchmark whoami service - 4
+  hosts: localhost
+  gather_facts: true
+  tasks:
+    - name: Run wrk benchmark against whoami service - 4
+      ansible.legacy.command:
+        cmd: "wrk -t4 -c5 -d30s http://{{ hostvars | first }}:8080"
+      register: wrk_output_4
+      changed_when: wrk_output_4.rc == 0
+
+    - name: Display wrk benchmark results - 4
+      ansible.builtin.debug:
+        msg: '{{ wrk_output_4.stdout_lines | select("search", "Req/Sec") }}'
+
+# 8 Replicas
+- name: Deploy whoami service - 8
+  hosts: master
+  tasks:
+    - name: Update whoami service to 8 replicas
+      ansible.legacy.command:
+        cmd: "docker service update --replicas 8 whoami"
+      become: true
+      register: update_output_8
+      changed_when: update_output_8.rc == 0
+
+- name: Benchmark whoami service - 8
+  hosts: localhost
+  gather_facts: true
+  tasks:
+    - name: Run wrk benchmark against whoami service - 8
+      ansible.legacy.command:
+        cmd: "wrk -t4 -c5 -d30s http://{{ hostvars | first }}:8080"
+      register: wrk_output_8
+      changed_when: wrk_output_8.rc == 0
+
+    - name: Display wrk benchmark results - 8
+      ansible.builtin.debug:
+        msg: '{{ wrk_output_8.stdout_lines | select("search", "Req/Sec") }}'
+
+- name: Performance Results and Histogram
+  hosts: localhost
+  gather_facts: true
+  tasks:
+    - name: Wait for Swarm convergence
+      ansible.builtin.pause:
+        seconds: 5
+
+    - name: Install matplotlib via apt
+      ansible.builtin.package:
+        name: python3-matplotlib
+        state: present
+      become: true
+
+    - name: Extract Req/Sec values
+      ansible.builtin.set_fact:
+        r1: "{{ wrk_output_1.stdout | regex_search('Requests/sec:\\s+([\\d.]+)', '\\1') | first }}"
+        r2: "{{ wrk_output_2.stdout | regex_search('Requests/sec:\\s+([\\d.]+)', '\\1') | first }}"
+        r4: "{{ wrk_output_4.stdout | regex_search('Requests/sec:\\s+([\\d.]+)', '\\1') | first }}"
+        r8: "{{ wrk_output_8.stdout | regex_search('Requests/sec:\\s+([\\d.]+)', '\\1') | first }}"
+
+    - name: Display Benchmark Summary Table
+      ansible.builtin.debug:
+        msg: |
+          REPLICAS | REQ/SEC
+          ------------------
+          1        | {{ r1 }}
+          2        | {{ r2 }}
+          4        | {{ r4 }}
+          8        | {{ r8 }}
+
+    - name: Create Python histogram script
+      ansible.builtin.copy:
+        content: |
+          import matplotlib.pyplot as plt
+          instances = [1, 2, 4, 8]
+          req_sec = [{{ r1 }}, {{ r2 }}, {{ r4 }}, {{ r8 }}]
+
+          fig, ax = plt.subplots(figsize=(10, 6))
+          bars = ax.bar([str(i) for i in instances], req_sec, color='steelblue', edgecolor='black')
+
+          ax.set_xlabel('Number of Instances (Replicas)', fontsize=12, fontweight='bold')
+          ax.set_ylabel('Requests per Second', fontsize=12, fontweight='bold')
+          ax.set_title('Docker Swarm Scaling Performance', fontsize=14, fontweight='bold')
+
+          for bar in bars:
+              height = bar.get_height()
+              ax.text(bar.get_x() + bar.get_width()/2., height, f'{height:.2f}', ha='center', va='bottom')
+
+          plt.savefig('benchmark_results.png')
+
+        dest: /tmp/create_histogram.py
+
+    - name: Generate histogram
+      ansible.builtin.command:
+        cmd: "python3 /tmp/create_histogram.py"
+      register: histogram_result
+      changed_when: histogram_result.rc == 0
